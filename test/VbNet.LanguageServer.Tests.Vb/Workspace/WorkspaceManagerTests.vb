@@ -369,6 +369,72 @@ Namespace VbNet.LanguageServer.Tests.Workspace
         End Function
 
         <Fact>
+        Public Async Function LoadSolutionAsync_LegacyVbProjectReference_UsesSourceProjectOnly() As Task
+            Dim root = Path.Combine(Path.GetTempPath(), "vbnet-lsp-tests", Guid.NewGuid().ToString("N"))
+
+            Try
+                WriteLegacyProject(root, "Lib", "Public Class Helper" & Environment.NewLine & "End Class", "")
+                WriteLegacyProject(
+                    root,
+                    "App",
+                    "Public Class Consumer" & Environment.NewLine &
+                    "    Public Property Value As Lib.Helper" & Environment.NewLine &
+                    "End Class",
+                    "  <ItemGroup><ProjectReference Include=""..\Lib\Lib.vbproj"" /></ItemGroup>" & Environment.NewLine)
+
+                ' An invalid solution header forces the project-level fallback.
+                Dim slnPath = Path.Combine(root, "Legacy.sln")
+                File.WriteAllText(
+                    slnPath,
+                    "This intentionally is not a valid Visual Studio solution header." & Environment.NewLine &
+                    "Project(""{F184B08F-C81C-45F6-A57F-5ABD9991F28F}"") = ""Lib"", ""Lib\Lib.vbproj"", ""{11111111-1111-1111-1111-111111111111}""" & Environment.NewLine &
+                    "EndProject" & Environment.NewLine &
+                    "Project(""{F184B08F-C81C-45F6-A57F-5ABD9991F28F}"") = ""App"", ""App\App.vbproj"", ""{22222222-2222-2222-2222-222222222222}""" & Environment.NewLine &
+                    "EndProject")
+
+                Assert.True(Await _workspaceManager.LoadSolutionAsync(slnPath).ConfigureAwait(False))
+
+                Dim app = _workspaceManager.GetVbNetProjects().Single(Function(project) project.Name = "App")
+                Dim library = _workspaceManager.GetVbNetProjects().Single(Function(project) project.Name = "Lib")
+                Assert.Equal(library.Id, Assert.Single(app.ProjectReferences).ProjectId)
+
+                ' References without a path are emitted copies of a project.
+                Assert.DoesNotContain(
+                    app.MetadataReferences.OfType(Of PortableExecutableReference)(),
+                    Function(reference) reference.FilePath Is Nothing)
+
+                Dim compilation = Await app.GetCompilationAsync().ConfigureAwait(False)
+                Dim helper = compilation.GetTypeByMetadataName("Lib.Helper")
+                Assert.NotNull(helper)
+                Assert.True(helper.Locations.Single().IsInSource)
+            Finally
+                If Directory.Exists(root) Then
+                    Directory.Delete(root, recursive:=True)
+                End If
+            End Try
+        End Function
+
+        Private Shared Sub WriteLegacyProject(root As String, name As String, source As String, extraItems As String)
+            Dim projectDir = Path.Combine(root, name)
+            Directory.CreateDirectory(projectDir)
+            File.WriteAllText(Path.Combine(projectDir, "Code.vb"), source)
+            File.WriteAllText(
+                Path.Combine(projectDir, name & ".vbproj"),
+                "<?xml version=""1.0"" encoding=""utf-8""?>" & Environment.NewLine &
+                "<Project ToolsVersion=""15.0"" xmlns=""http://schemas.microsoft.com/developer/msbuild/2003"">" & Environment.NewLine &
+                "  <PropertyGroup>" & Environment.NewLine &
+                "    <OutputType>Library</OutputType>" & Environment.NewLine &
+                "    <RootNamespace>" & name & "</RootNamespace>" & Environment.NewLine &
+                "    <AssemblyName>" & name & "</AssemblyName>" & Environment.NewLine &
+                "    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>" & Environment.NewLine &
+                "  </PropertyGroup>" & Environment.NewLine &
+                "  <ItemGroup><Reference Include=""System"" /></ItemGroup>" & Environment.NewLine &
+                extraItems &
+                "  <ItemGroup><Compile Include=""Code.vb"" /></ItemGroup>" & Environment.NewLine &
+                "</Project>")
+        End Sub
+
+        <Fact>
         Public Async Function GetVbNetProjects_ReturnsOnlyVbProjects() As Task
             Dim projectPath = Path.Combine(TestProjectsRoot, "SmallProject", "SmallProject.vbproj")
 
