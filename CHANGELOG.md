@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Find references, rename, go to definition, go to type definition, go to implementation, call hierarchy, type hierarchy and workspace symbols now wait for a running workspace load instead of returning empty or partial results while it is in progress. The message loop stays responsive and waiting requests can be cancelled.
+- Loading a large solution of legacy projects no longer compiles a referenced VB.NET project again for every project that references it.
 
 ### Known issues
 - _None yet._

@@ -533,6 +533,13 @@ Namespace Workspace
         End Function
 
         Private Function CreateCompilationReference(referencedProject As Project, fallbackReferences As IEnumerable(Of MetadataReference)) As MetadataReference
+            ' Roslyn resolves a VB-to-VB project reference straight from the source compilation, so an
+            ' emitted copy is only needed across languages. Emitting one here would bind the referenced
+            ' project again for every project that references it, which is very slow in large solutions.
+            If referencedProject.Language = LanguageNames.VisualBasic Then
+                Return Nothing
+            End If
+
             Try
                 Dim compilation = referencedProject.GetCompilationAsync().GetAwaiter().GetResult()
                 If compilation Is Nothing Then
