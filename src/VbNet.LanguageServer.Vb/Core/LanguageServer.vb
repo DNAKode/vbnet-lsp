@@ -514,8 +514,6 @@ Namespace Core
         End Sub
 
         Private Sub StartWorkspaceLoad(rootUri As String, operationName As String, resetWorkspace As Boolean)
-            CancelWorkspaceLoad()
-
             Dim loadCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token)
             Dim loadTask = Task.Run(
                 Async Function()
@@ -541,11 +539,38 @@ Namespace Core
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default)
 
+            ' Publish the new load before cancelling the old one, so a waiting request
+            ' never sees the cancelled load as the latest one.
+            Dim previousCts As CancellationTokenSource
             SyncLock _workspaceLoadGate
+                previousCts = _workspaceLoadCts
                 _workspaceLoadCts = loadCts
                 _workspaceLoadTask = loadTask
             End SyncLock
+
+            CancelLoad(previousCts)
         End Sub
+
+        ''' <summary>
+        ''' Waits until no workspace load is running. Requests whose answer depends on the whole
+        ''' workspace use this, because an answer from a partly loaded workspace is empty or
+        ''' incomplete and the client cannot tell. Only the calling request waits; the message
+        ''' loop keeps running, and the client can cancel the request.
+        ''' </summary>
+        Private Async Function WaitForWorkspaceLoadAsync(ct As CancellationToken) As Task
+            While True
+                Dim loadTask As Task
+                SyncLock _workspaceLoadGate
+                    loadTask = _workspaceLoadTask
+                End SyncLock
+
+                If loadTask.IsCompleted Then
+                    Return
+                End If
+
+                Await loadTask.WaitAsync(ct).ConfigureAwait(False)
+            End While
+        End Function
 
         Private Function IsWorkspaceLoadRunning() As Boolean
             SyncLock _workspaceLoadGate
@@ -561,6 +586,10 @@ Namespace Core
                 _workspaceLoadCts = Nothing
             End SyncLock
 
+            CancelLoad(loadCts)
+        End Sub
+
+        Private Shared Sub CancelLoad(loadCts As CancellationTokenSource)
             If loadCts Is Nothing Then
                 Return
             End If
@@ -1044,6 +1073,7 @@ Namespace Core
                 Return Array.Empty(Of Location)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _definitionService.GetDefinitionAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1052,6 +1082,7 @@ Namespace Core
                 Return Array.Empty(Of Location)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _referencesService.GetReferencesAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1068,6 +1099,7 @@ Namespace Core
                 Return Nothing
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _renameService.RenameAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1084,6 +1116,7 @@ Namespace Core
                 Return Array.Empty(Of SymbolInformation)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _symbolsService.GetWorkspaceSymbolsAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1184,6 +1217,7 @@ Namespace Core
                 Return Array.Empty(Of Location)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _typeDefinitionService.GetTypeDefinitionAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1192,6 +1226,7 @@ Namespace Core
                 Return Array.Empty(Of Location)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _implementationService.GetImplementationAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1208,6 +1243,7 @@ Namespace Core
                 Return Array.Empty(Of CallHierarchyItem)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _callHierarchyService.PrepareCallHierarchyAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1216,6 +1252,7 @@ Namespace Core
                 Return Array.Empty(Of CallHierarchyIncomingCall)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _callHierarchyService.GetIncomingCallsAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1224,6 +1261,7 @@ Namespace Core
                 Return Array.Empty(Of CallHierarchyOutgoingCall)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _callHierarchyService.GetOutgoingCallsAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1232,6 +1270,7 @@ Namespace Core
                 Return Array.Empty(Of TypeHierarchyItem)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _typeHierarchyService.PrepareTypeHierarchyAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1240,6 +1279,7 @@ Namespace Core
                 Return Array.Empty(Of TypeHierarchyItem)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _typeHierarchyService.GetSupertypesAsync(parameters, ct).ConfigureAwait(False)
         End Function
 
@@ -1248,6 +1288,7 @@ Namespace Core
                 Return Array.Empty(Of TypeHierarchyItem)()
             End If
 
+            Await WaitForWorkspaceLoadAsync(ct).ConfigureAwait(False)
             Return Await _typeHierarchyService.GetSubtypesAsync(parameters, ct).ConfigureAwait(False)
         End Function
 

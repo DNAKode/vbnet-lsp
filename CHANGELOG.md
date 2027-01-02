@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 - _None yet._
 
 ### Fixed
-- _None yet._
+- Find references, rename, go to definition, go to type definition, go to implementation, call hierarchy, type hierarchy and workspace symbols now wait for a running workspace load instead of returning empty or partial results while it is in progress. The message loop stays responsive and waiting requests can be cancelled.
 
 ### Known issues
 - _None yet._

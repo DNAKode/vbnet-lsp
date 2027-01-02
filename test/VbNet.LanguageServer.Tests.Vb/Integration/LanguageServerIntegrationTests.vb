@@ -186,8 +186,142 @@ Namespace VbNet.LanguageServer.Tests.Integration
             End Using
         End Function
 
-        Private Shared Async Function WaitForResponseIdAsync(transport As QueuedTransport, id As Integer) As Task(Of String)
-            Using timeoutCts As New CancellationTokenSource(TimeSpan.FromSeconds(3))
+        <Theory>
+        <InlineData("textDocument/references", ",""context"":{""includeDeclaration"":true}")>
+        <InlineData("textDocument/rename", ",""newName"":""Renamed""")>
+        <InlineData("textDocument/definition", "")>
+        Public Async Function WorkspaceRequest_WaitsForWorkspaceLoad(method As String, extraParams As String) As Task
+            Dim releaseLoad As New TaskCompletionSource(Of Object)(TaskCreationOptions.RunContinuationsAsynchronously)
+
+            Await RunWhileLoadingAsync(
+                Function(loadNumber, ct) releaseLoad.Task.WaitAsync(ct),
+                Async Function(transport)
+                    transport.EnqueueMessage(CreateDoWorkRequest(2, method, extraParams))
+                    Await AssertNoResponseAsync(transport).ConfigureAwait(False)
+
+                    releaseLoad.SetResult(Nothing)
+                    Dim response = Await WaitForResponseIdAsync(transport, 2, 60).ConfigureAwait(False)
+                    Assert.Contains("Helper.vb", response)
+                End Function).ConfigureAwait(False)
+        End Function
+
+        <Fact>
+        Public Async Function WorkspaceRequest_CanBeCancelledWhileWorkspaceLoads() As Task
+            Await RunWhileLoadingAsync(
+                Function(loadNumber, ct) Task.Delay(Timeout.Infinite, ct),
+                Async Function(transport)
+                    transport.EnqueueMessage(CreateDoWorkRequest(2, "textDocument/references", ""))
+                    Await AssertNoResponseAsync(transport).ConfigureAwait(False)
+
+                    transport.EnqueueMessage("{""jsonrpc"":""2.0"",""method"":""$/cancelRequest"",""params"":{""id"":2}}")
+                    Dim response = Await WaitForResponseIdAsync(transport, 2).ConfigureAwait(False)
+                    Assert.Contains("Request cancelled", response)
+                End Function).ConfigureAwait(False)
+        End Function
+
+        <Fact>
+        Public Async Function WorkspaceRequest_WaitsForReloadThatReplacesTheInitialLoad() As Task
+            Dim reloadStarted As New TaskCompletionSource(Of Object)(TaskCreationOptions.RunContinuationsAsynchronously)
+            Dim releaseReload As New TaskCompletionSource(Of Object)(TaskCreationOptions.RunContinuationsAsynchronously)
+
+            Await RunWhileLoadingAsync(
+                Function(loadNumber, ct)
+                    If loadNumber = 1 Then
+                        Return Task.Delay(Timeout.Infinite, ct)
+                    End If
+
+                    reloadStarted.TrySetResult(Nothing)
+                    Return releaseReload.Task.WaitAsync(ct)
+                End Function,
+                Async Function(transport)
+                    transport.EnqueueMessage(CreateDoWorkRequest(2, "textDocument/references", ",""context"":{""includeDeclaration"":true}"))
+                    transport.EnqueueMessage("{""jsonrpc"":""2.0"",""method"":""workspace/didChangeConfiguration"",""params"":{""settings"":{""vbnet"":{""workspace"":{""maxProjectResults"":10}}}}}")
+                    Await WaitWithTimeoutAsync(reloadStarted.Task, TimeSpan.FromSeconds(10)).ConfigureAwait(False)
+                    Await AssertNoResponseAsync(transport).ConfigureAwait(False)
+
+                    releaseReload.SetResult(Nothing)
+                    Dim response = Await WaitForResponseIdAsync(transport, 2, 60).ConfigureAwait(False)
+                    Assert.Contains("Helper.vb", response)
+                End Function).ConfigureAwait(False)
+        End Function
+
+        <Fact>
+        Public Async Function Hover_DoesNotWaitForWorkspaceLoad() As Task
+            Await RunWhileLoadingAsync(
+                Function(loadNumber, ct) Task.Delay(Timeout.Infinite, ct),
+                Async Function(transport)
+                    transport.EnqueueMessage(CreateDoWorkRequest(2, "textDocument/hover", ""))
+                    Await WaitForResponseIdAsync(transport, 2).ConfigureAwait(False)
+                End Function).ConfigureAwait(False)
+        End Function
+
+        ''' <summary>
+        ''' Starts a server on SmallProject, holds its workspace load in <paramref name="onLoad"/>,
+        ''' and runs <paramref name="action"/> once the load has started.
+        ''' </summary>
+        Private Shared Async Function RunWhileLoadingAsync(onLoad As Func(Of Integer, CancellationToken, Task), action As Func(Of QueuedTransport, Task)) As Task
+            Dim transport As New QueuedTransport()
+            Dim server As New LspServer(transport, NullLoggerFactory.Instance)
+            Dim loadStarted As New TaskCompletionSource(Of Object)(TaskCreationOptions.RunContinuationsAsynchronously)
+            Dim loadCount = 0
+
+            server.TestBeforeWorkspaceLoadAsync =
+                Function(ct)
+                    Dim loadNumber = Interlocked.Increment(loadCount)
+                    loadStarted.TrySetResult(Nothing)
+                    Return onLoad(loadNumber, ct)
+                End Function
+
+            Using runCts As New CancellationTokenSource()
+                Dim runTask = server.RunAsync(runCts.Token)
+
+                Try
+                    Dim rootUri = New Uri(Path.Combine(TestProjectsRoot, "SmallProject") & Path.DirectorySeparatorChar).AbsoluteUri
+                    transport.EnqueueMessage(
+                        "{""jsonrpc"":""2.0"",""id"":1,""method"":""initialize"",""params"":{""rootUri"":" &
+                        JsonSerializer.Serialize(rootUri) & "}}")
+                    Await WaitForResponseIdAsync(transport, 1).ConfigureAwait(False)
+
+                    transport.EnqueueMessage("{""jsonrpc"":""2.0"",""method"":""initialized"",""params"":{}}")
+                    Await WaitWithTimeoutAsync(loadStarted.Task, TimeSpan.FromSeconds(10)).ConfigureAwait(False)
+
+                    Await action(transport).ConfigureAwait(False)
+                Finally
+                    transport.Complete()
+                    runCts.Cancel()
+                    server.DisposeAsync().AsTask().GetAwaiter().GetResult()
+                End Try
+            End Using
+        End Function
+
+        Private Shared Function CreateDoWorkRequest(id As Integer, method As String, extraParams As String) As String
+            Dim helperPath = Path.Combine(TestProjectsRoot, "SmallProject", "Helper.vb")
+            Dim lines = File.ReadAllLines(helperPath)
+            Dim line = Array.FindIndex(lines, Function(text) text.Contains("Public Sub DoWork"))
+            Dim character = lines(line).IndexOf("DoWork", StringComparison.Ordinal) + 2
+
+            Return "{""jsonrpc"":""2.0"",""id"":" & id & ",""method"":""" & method &
+                """,""params"":{""textDocument"":{""uri"":" & JsonSerializer.Serialize(New Uri(helperPath).AbsoluteUri) &
+                "},""position"":{""line"":" & line & ",""character"":" & character & "}" & extraParams & "}}"
+        End Function
+
+        Private Shared Async Function AssertNoResponseAsync(transport As QueuedTransport) As Task
+            Using timeoutCts As New CancellationTokenSource(TimeSpan.FromMilliseconds(500))
+                Try
+                    While True
+                        Dim message = Await transport.ReadSentMessageAsync(timeoutCts.Token).ConfigureAwait(False)
+                        Using document = JsonDocument.Parse(message)
+                            Dim idElement As JsonElement
+                            Assert.False(document.RootElement.TryGetProperty("id", idElement), "Unexpected response while loading: " & message)
+                        End Using
+                    End While
+                Catch ex As OperationCanceledException
+                End Try
+            End Using
+        End Function
+
+        Private Shared Async Function WaitForResponseIdAsync(transport As QueuedTransport, id As Integer, Optional timeoutSeconds As Integer = 3) As Task(Of String)
+            Using timeoutCts As New CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds))
                 While True
                     Dim message = Await transport.ReadSentMessageAsync(timeoutCts.Token).ConfigureAwait(False)
                     Using document = JsonDocument.Parse(message)
